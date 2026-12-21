@@ -614,20 +614,20 @@ impl App {
         };
         let (fwd_max, fwd_red) = model.forward_meter_w();
         let (refl_max, refl_red) = model.reflected_meter_w();
-        let tx = t.mode == AmpMode::OperateTx;
         let carrier = t.forward_w > 0.0 || t.reflected_w > 0.0 || t.input_w > 0.0;
+        let tx = widgets::rf_active(ui, t.mode == AmpMode::OperateTx, carrier);
         let pk_on = self.cfg.peak_hold;
         let h = move |secs: f32| pk_on.then(|| std::time::Duration::from_secs_f32(secs));
         widgets::card(ui, "RF power", |ui| {
             ui.horizontal(|ui| {
-                widgets::readout(ui, "FORWARD", &widgets::held_rf(ui, "fwd", tx, carrier, format!("{:.0} W", t.forward_w)), ui.visuals().strong_text_color());
+                widgets::readout(ui, "FORWARD", &widgets::held_rf(ui, "fwd", tx, carrier, t.forward_w, format!("{:.0} W", t.forward_w)), ui.visuals().strong_text_color());
                 ui.add_space(18.0);
-                widgets::readout(ui, "REFLECTED", &widgets::held_rf(ui, "refl", tx, carrier, format!("{:.0} W", t.reflected_w)), if t.reflected_w > 20.0 { AMBER } else { ui.visuals().strong_text_color() });
+                widgets::readout(ui, "REFLECTED", &widgets::held_rf(ui, "refl", tx, carrier, t.reflected_w, format!("{:.0} W", t.reflected_w)), if t.reflected_w > 20.0 { AMBER } else { ui.visuals().strong_text_color() });
                 ui.add_space(18.0);
                 let swr_col = if !tx { ui.visuals().strong_text_color() } else if t.swr >= 3.0 { RED } else if t.swr >= self.cfg.swr_alert { AMBER } else { GREEN };
-                widgets::readout(ui, "SWR", &widgets::held_rf(ui, "swr", tx, carrier, format!("{:.2}", t.swr.max(1.0))), swr_col);
+                widgets::readout(ui, "SWR", &widgets::held_rf(ui, "swr", tx, carrier, t.swr.max(1.0), format!("{:.2}", t.swr.max(1.0))), swr_col);
                 ui.add_space(18.0);
-                widgets::readout(ui, "DRIVE", &widgets::held_rf(ui, "drive", tx, carrier, format!("{:.1} W", t.input_w)), ui.visuals().strong_text_color());
+                widgets::readout(ui, "DRIVE", &widgets::held_rf(ui, "drive", tx, carrier, t.input_w, format!("{:.1} W", t.input_w)), ui.visuals().strong_text_color());
             });
             ui.add_space(6.0);
             Meter {
@@ -1039,8 +1039,8 @@ impl App {
         let pk_on = self.cfg.peak_hold;
         let h = move |secs: f32| pk_on.then(|| std::time::Duration::from_secs_f32(secs));
         let temp_c = t.temp1_c();
-        let tx = t.mode == AmpMode::OperateTx;
         let carrier = t.forward_w > 0.0 || t.reflected_w > 0.0 || t.input_w > 0.0;
+        let tx = widgets::rf_active(ui, t.mode == AmpMode::OperateTx, carrier);
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
 
         let kinds = self.cfg.compact_graph_slots;
@@ -1454,6 +1454,12 @@ impl App {
                 widgets::card(ui, "Readouts", |ui| {
                     f.changed |= ui.checkbox(&mut self.cfg.fahrenheit, "Temperatures in °F").changed();
                     f.changed |= ui.checkbox(&mut self.cfg.peak_hold, "Peak hold on graphs").changed();
+                    ui.horizontal(|ui| {
+                        ui.label("RF number hold");
+                        f.changed |= ui.add(egui::Slider::new(&mut self.cfg.rf_hold_s, 0.0..=5.0).suffix(" s").step_by(0.1)).changed();
+                    })
+                    .response
+                    .on_hover_text("Keep power and SWR numbers at their recent peak for this long, so short CW bursts stay readable");
                 });
             }
             SettingsTab::Alerts => {
@@ -1744,6 +1750,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.track_main_pos(&ctx);
         self.pump(&ctx);
+        widgets::set_rf_hold(&ctx, self.cfg.rf_hold_s);
         self.poll_update();
         if self.ports_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) && self.show_settings {
             self.refresh_ports();

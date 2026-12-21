@@ -93,6 +93,8 @@ pub struct Config {
     pub always_on_top: bool,
     pub dark_mode: bool,
     pub peak_hold: bool,
+    /// Seconds the RF power/SWR numbers stay at their recent peak before following the live value.
+    pub rf_hold_s: f32,
     pub swr_alert: f32,
     pub confirm_dangerous: bool,
     pub ui_scale: f32,
@@ -143,6 +145,7 @@ impl Default for Config {
             always_on_top: false,
             dark_mode: true,
             peak_hold: true,
+            rf_hold_s: 1.0,
             swr_alert: 2.5,
             confirm_dangerous: true,
             ui_scale: 1.0,

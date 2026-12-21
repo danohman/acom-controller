@@ -8,6 +8,29 @@ pub const RED: Color32 = Color32::from_rgb(255, 92, 92);
 pub const BLUE: Color32 = Color32::from_rgb(91, 156, 255);
 pub const MUTED: Color32 = Color32::from_rgb(140, 148, 163);
 
+/// Whether RF readings count as "transmitting". In CW break-in the amp's reported mode can flip
+/// back to receive between elements while power is still being measured, so RF present (or seen
+/// within the hold time) counts as TX too, instead of flashing the dash placeholder.
+pub fn rf_active(ui: &egui::Ui, mode_tx: bool, carrier: bool) -> bool {
+    let id = egui::Id::NULL.with("rf_last_carrier");
+    let now = ui.input(|i| i.time);
+    if carrier {
+        ui.ctx().data_mut(|d| d.insert_temp(id, now));
+        return true;
+    }
+    if mode_tx {
+        return true;
+    }
+    let hold = f64::from(ui.ctx().data(|d| d.get_temp::<f32>(rf_hold_id())).unwrap_or(0.0));
+    match ui.ctx().data(|d| d.get_temp::<f64>(id)) {
+        Some(at) if now - at <= hold => {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(hold - (now - at) + 0.02));
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Placeholder shown for RF readings while the amplifier is not in TX mode.
 pub const DASH: &str = "--";
 
@@ -24,13 +47,38 @@ pub fn rf_text(tx: bool, carrier: bool, live: String) -> String {
     }
 }
 
+fn rf_hold_id() -> egui::Id {
+    egui::Id::NULL.with("rf_hold_seconds")
+}
+
+/// Set how long (seconds) RF numbers stay at their recent peak. Called once per frame.
+pub fn set_rf_hold(ctx: &egui::Context, secs: f32) {
+    ctx.data_mut(|d| d.insert_temp(rf_hold_id(), secs));
+}
+
+/// Show the highest reading of the last hold period: a lower reading replaces it only once the
+/// hold has expired. Short CW bursts sampled between key-ups therefore stay readable.
+fn peak_held(ui: &egui::Ui, id: egui::Id, value: f32, live: String) -> String {
+    let hold = f64::from(ui.ctx().data(|d| d.get_temp::<f32>(rf_hold_id())).unwrap_or(0.0));
+    let now = ui.input(|i| i.time);
+    let (v, s, at) = match ui.ctx().data(|d| d.get_temp::<(f32, String, f64)>(id)) {
+        Some(p) if value < p.0 && now - p.2 <= hold => p,
+        _ => (value, live, now),
+    };
+    if value < v {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((hold - (now - at)).max(0.0) + 0.02));
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(id, (v, s.clone(), at)));
+    s
+}
+
 /// Like [`rf_text`] for a plain readout (no meter): remembers the last number itself.
-pub fn held_rf(ui: &egui::Ui, key: &str, tx: bool, carrier: bool, live: String) -> String {
+pub fn held_rf(ui: &egui::Ui, key: &str, tx: bool, carrier: bool, value: f32, live: String) -> String {
     let id = ui.scope_id().with(("rf_hold", key));
     let shown = if !tx {
         DASH.to_string()
     } else if carrier {
-        live
+        peak_held(ui, id.with("peak"), value, live)
     } else {
         ui.ctx().data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| DASH.to_string())
     };
@@ -88,11 +136,13 @@ impl Meter<'_> {
         let id = ui.scope_id().with(("meter", self.label));
         let target = frac(self.value);
         let shown = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(target);
+        // Power meters (W) fall slower, like an analog meter: 35 % of the scale per second.
+        let power = self.label.ends_with("POWER");
         let f = if target >= shown {
             target
         } else {
             let dt = ui.input(|i| i.unstable_dt).min(0.1);
-            let step = 1000.0 * dt / (self.max - self.min);
+            let step = if power { 0.35 * dt } else { 1000.0 * dt / (self.max - self.min) };
             let next = shown - step;
             if next > target {
                 ui.ctx().request_repaint();
@@ -111,10 +161,11 @@ impl Meter<'_> {
             let held = ui.ctx().data(|d| d.get_temp::<String>(tid));
             let t = if self.text.is_empty() {
                 held.unwrap_or_else(|| DASH.to_string())
-            } else if self.text == DASH || f <= target {
+            } else if self.text == DASH {
                 self.text.clone()
             } else {
-                held.unwrap_or_else(|| self.text.clone())
+                let timed = peak_held(ui, id.with("textpeak"), self.value, self.text.clone());
+                if f <= target { timed } else { held.unwrap_or(timed) }
             };
             ui.ctx().data_mut(|d| d.insert_temp(tid, t.clone()));
             t
